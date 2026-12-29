@@ -4,6 +4,10 @@ const bcrypt = require("bcryptjs");
 
 const riderSchema = new mongoose.Schema(
   {
+    // ==========================================
+    // 1. RIDER BASIC DETAILS
+    // ==========================================
+
     fullName: {
       type: String,
       required: [true, "Rider name is required"],
@@ -31,6 +35,20 @@ const riderSchema = new mongoose.Schema(
       trim: true,
     },
 
+    // ==========================================
+    // 2. OTP AND PASSWORD
+    // ==========================================
+
+    mobileVerified: {
+      type: Boolean,
+      default: false,
+    },
+
+    otpVerifiedAt: {
+      type: Date,
+      default: null,
+    },
+
     password: {
       type: String,
       required: true,
@@ -38,7 +56,15 @@ const riderSchema = new mongoose.Schema(
       select: false,
     },
 
-    // Hub assigned by GIGSEV Fleet Team
+    passwordCreatedAt: {
+      type: Date,
+      default: null,
+    },
+
+    // ==========================================
+    // 3. HUB DETAILS
+    // ==========================================
+
     hubId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Hub",
@@ -51,14 +77,37 @@ const riderSchema = new mongoose.Schema(
       trim: true,
     },
 
-    // Pending until the complete onboarding workflow is finished.
+    // ==========================================
+    // 4. ONBOARDING STATUS
+    // ==========================================
+
+    onboardingStep: {
+      type: String,
+      enum: [
+        "registration",
+        "security_deposit",
+        "kyc_upload",
+        "kyc_review",
+        "scooter_images",
+        "scooter_review",
+        "dashboard",
+        "completed",
+        "cancelled",
+      ],
+      default: "registration",
+    },
+
     registrationStatus: {
       type: String,
       enum: ["pending", "completed", "rejected"],
       default: "pending",
     },
 
-    // ₹2,500 security deposit. Separate from wallet balance.
+    // ==========================================
+    // 5. ₹2,500 SECURITY DEPOSIT
+    // Separate from daily payment and wallet
+    // ==========================================
+
     registrationPayment: {
       amount: {
         type: Number,
@@ -89,13 +138,27 @@ const riderSchema = new mongoose.Schema(
         trim: true,
       },
 
+      paymentMethod: {
+        type: String,
+        enum: ["upi", "qr", "other", ""],
+        default: "",
+      },
+
       paidAt: {
+        type: Date,
+        default: null,
+      },
+
+      refundedAt: {
         type: Date,
         default: null,
       },
     },
 
-    // KYC documents and Fleet Team review
+    // ==========================================
+    // 6. KYC DOCUMENTS
+    // ==========================================
+
     kyc: {
       aadhaarDocument: {
         type: String,
@@ -117,6 +180,7 @@ const riderSchema = new mongoose.Schema(
         enum: [
           "not_submitted",
           "pending",
+          "under_review",
           "verified",
           "rejected",
           "reupload_required",
@@ -127,18 +191,39 @@ const riderSchema = new mongoose.Schema(
       remarks: {
         type: String,
         default: "",
+        trim: true,
+      },
+
+      reviewedBy: {
+        type: String,
+        default: "",
       },
 
       reviewedAt: {
         type: Date,
         default: null,
       },
+
+      submittedAt: {
+        type: Date,
+        default: null,
+      },
     },
 
-    // Exactly 5 scooter images will be required by the upload API.
+    // ==========================================
+    // 7. SCOOTER IMAGES
+    // Exactly 5 images required by upload API
+    // ==========================================
+
     scooterImages: {
       type: [String],
       default: [],
+      validate: {
+        validator: function (images) {
+          return images.length === 0 || images.length === 5;
+        },
+        message: "Exactly 5 scooter images are required.",
+      },
     },
 
     scooterImagesStatus: {
@@ -146,23 +231,153 @@ const riderSchema = new mongoose.Schema(
       enum: [
         "not_submitted",
         "pending",
+        "under_review",
         "approved",
         "reupload_required",
+        "rejected",
       ],
       default: "not_submitted",
     },
 
-    // Daily wallet. ₹2,500 security deposit is not added here.
+    scooterImagesRemarks: {
+      type: String,
+      default: "",
+      trim: true,
+    },
+
+    scooterImagesReviewedBy: {
+      type: String,
+      default: "",
+    },
+
+    scooterImagesReviewedAt: {
+      type: Date,
+      default: null,
+    },
+
+    // ==========================================
+    // 8. WALLET
+    // ₹2,500 security deposit is NOT included
+    // ==========================================
+
     walletBalance: {
       type: Number,
       default: 0,
       min: 0,
     },
 
+    // ==========================================
+    // 9. ₹220 DAILY PAYMENT
+    // Valid for 24 hours after confirmation
+    // ==========================================
+
+    dailyPayment: {
+      amount: {
+        type: Number,
+        default: 220,
+      },
+
+      status: {
+        type: String,
+        enum: ["pending", "paid", "expired"],
+        default: "pending",
+      },
+
+      transactionId: {
+        type: String,
+        default: "",
+        trim: true,
+      },
+
+      paymentLinkId: {
+        type: String,
+        default: "",
+        trim: true,
+      },
+
+      referenceId: {
+        type: String,
+        default: "",
+        trim: true,
+      },
+
+      paymentMethod: {
+        type: String,
+        enum: ["upi", "qr", "other", ""],
+        default: "",
+      },
+
+      paidAt: {
+        type: Date,
+        default: null,
+      },
+
+      expiresAt: {
+        type: Date,
+        default: null,
+      },
+    },
+
+    // ==========================================
+    // 10. DAILY PAYMENT HISTORY
+    // Each successful ₹220 payment is recorded
+    // ==========================================
+
+    dailyPaymentHistory: [
+      {
+        amount: {
+          type: Number,
+          default: 220,
+        },
+
+        transactionId: {
+          type: String,
+          default: "",
+          trim: true,
+        },
+
+        referenceId: {
+          type: String,
+          default: "",
+          trim: true,
+        },
+
+        paymentMethod: {
+          type: String,
+          default: "",
+        },
+
+        paidAt: {
+          type: Date,
+          default: Date.now,
+        },
+
+        expiresAt: {
+          type: Date,
+          default: null,
+        },
+      },
+    ],
+
+    // ==========================================
+    // 11. ACCOUNT STATUS
+    // ==========================================
+
     accountStatus: {
       type: String,
       enum: ["active", "inactive", "blocked"],
       default: "active",
+    },
+
+    cancelledAt: {
+      type: Date,
+      default: null,
+    },
+
+    cancellationReason: {
+      type: String,
+      default: "",
+      trim: true,
     },
   },
   {
@@ -170,18 +385,34 @@ const riderSchema = new mongoose.Schema(
   }
 );
 
-// Hash password only when created or modified.
+// ==========================================
+// 12. PASSWORD HASHING
+// ==========================================
+
 riderSchema.pre("save", async function () {
   if (!this.isModified("password")) return;
 
   const salt = await bcrypt.genSalt(12);
   this.password = await bcrypt.hash(this.password, salt);
+
+  if (!this.passwordCreatedAt) {
+    this.passwordCreatedAt = new Date();
+  }
 });
 
-// Compare login password with stored hash.
-riderSchema.methods.comparePassword = async function (enteredPassword) {
+// ==========================================
+// 13. PASSWORD COMPARISON
+// ==========================================
+
+riderSchema.methods.comparePassword = async function (
+  enteredPassword
+) {
   return bcrypt.compare(enteredPassword, this.password);
 };
+
+// ==========================================
+// 14. MODEL EXPORT
+// ==========================================
 
 const Rider = mongoose.model("Rider", riderSchema);
 

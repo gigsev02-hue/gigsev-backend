@@ -6,10 +6,19 @@ const mongoose = require("mongoose");
 const Rider = require("../models/Rider");
 const Payment = require("../models/Payment");
 
-const REGISTRATION_AMOUNT = 250000; // ₹2,500 in paise
+// Razorpay amount is always in paise.
+const REGISTRATION_AMOUNT = 250000;
+
+// Rider database amount is stored in rupees.
+const REGISTRATION_AMOUNT_RUPEES = 2500;
+
 const CURRENCY = "INR";
 
 let razorpayInstance = null;
+
+// ==========================================
+// 1. RAZORPAY INSTANCE
+// ==========================================
 
 const getRazorpay = () => {
   if (razorpayInstance) return razorpayInstance;
@@ -28,6 +37,10 @@ const getRazorpay = () => {
 
   return razorpayInstance;
 };
+
+// ==========================================
+// 2. VERIFY RAZORPAY PAYMENT
+// ==========================================
 
 const verifyRazorpayPayment = async (
   paymentId,
@@ -54,6 +67,7 @@ const verifyRazorpayPayment = async (
     throw new Error("Incorrect payment currency");
   }
 
+  // Verify Payment Link ID when Razorpay provides it.
   if (
     expectedPaymentLinkId &&
     payment.payment_link_id &&
@@ -72,6 +86,10 @@ const verifyRazorpayPayment = async (
 
   return payment;
 };
+
+// ==========================================
+// 3. CONFIRM REGISTRATION PAYMENT
+// ==========================================
 
 const confirmRegistrationPayment = async (
   paymentRecord,
@@ -99,27 +117,6 @@ const confirmRegistrationPayment = async (
         throw new Error("Invalid registration payment record");
       }
 
-      const verifiedPayment = await verifyRazorpayPayment(
-        razorpayPaymentId,
-        currentPayment.paymentLinkId,
-        currentPayment.referenceId
-      );
-
-      if (
-        currentPayment.status === "paid" &&
-        currentPayment.razorpayPaymentId === razorpayPaymentId
-      ) {
-        confirmedPayment = currentPayment;
-        return;
-      }
-
-      if (
-        currentPayment.status === "paid" &&
-        currentPayment.razorpayPaymentId !== razorpayPaymentId
-      ) {
-        throw new Error("Payment already confirmed with another transaction");
-      }
-
       const rider = await Rider.findById(
         currentPayment.riderId
       ).session(session);
@@ -128,22 +125,59 @@ const confirmRegistrationPayment = async (
         throw new Error("Rider not found");
       }
 
+      // Idempotency check.
+      if (currentPayment.status === "paid") {
+        if (
+          currentPayment.razorpayPaymentId === razorpayPaymentId
+        ) {
+          confirmedPayment = currentPayment;
+          return;
+        }
+
+        throw new Error(
+          "Payment already confirmed with another transaction"
+        );
+      }
+
+      const verifiedPayment = await verifyRazorpayPayment(
+        razorpayPaymentId,
+        currentPayment.paymentLinkId,
+        currentPayment.referenceId
+      );
+
       currentPayment.status = "paid";
-      currentPayment.razorpayPaymentId =
-        verifiedPayment.id;
+      currentPayment.razorpayPaymentId = verifiedPayment.id;
       currentPayment.paidAt = new Date();
 
       await currentPayment.save({ session });
 
-      rider.registrationPayment = {
-        ...(rider.registrationPayment?.toObject?.() || {}),
-        amount: REGISTRATION_AMOUNT,
-        status: "paid",
-        transactionId: verifiedPayment.id,
-        paymentLinkId: currentPayment.paymentLinkId,
-        referenceId: currentPayment.referenceId,
-        paidAt: new Date(),
-      };
+      // Store amount in rupees in Rider model.
+      rider.registrationPayment.amount =
+        REGISTRATION_AMOUNT_RUPEES;
+
+      rider.registrationPayment.status = "paid";
+
+      rider.registrationPayment.transactionId =
+        verifiedPayment.id;
+
+      rider.registrationPayment.paymentLinkId =
+        currentPayment.paymentLinkId;
+
+      rider.registrationPayment.referenceId =
+        currentPayment.referenceId;
+
+      rider.registrationPayment.paymentMethod =
+        verifiedPayment.method === "upi" ? "upi" : "other";
+
+      rider.registrationPayment.paidAt = new Date();
+
+      // Move rider to KYC upload stage.
+      if (
+        rider.onboardingStep === "registration" ||
+        rider.onboardingStep === "security_deposit"
+      ) {
+        rider.onboardingStep = "kyc_upload";
+      }
 
       await rider.save({ session });
 
@@ -156,7 +190,11 @@ const confirmRegistrationPayment = async (
   }
 };
 
-// CREATE REGISTRATION PAYMENT LINK
+// ==========================================
+// 4. CREATE REGISTRATION PAYMENT LINK
+// ₹2,500 SECURITY DEPOSIT
+// ==========================================
+
 exports.createRegistrationPaymentLink = async (req, res) => {
   try {
     const riderId = req.user.riderId;
@@ -170,10 +208,18 @@ exports.createRegistrationPaymentLink = async (req, res) => {
       });
     }
 
-    if (rider.accountStatus === "inactive") {
+    if (rider.accountStatus !== "active") {
       return res.status(403).json({
         success: false,
-        message: "Rider account is inactive",
+        message: "Rider account is not active",
+      });
+    }
+
+    if (rider.registrationPayment?.status === "paid") {
+      return res.status(200).json({
+        success: true,
+        alreadyPaid: true,
+        message: "Security deposit already paid",
       });
     }
 
@@ -184,35 +230,24 @@ exports.createRegistrationPaymentLink = async (req, res) => {
       purpose: "registration",
     }).sort({ createdAt: -1 });
 
-    // Do not trust MongoDB paid status alone.
-    if (existingPayment?.status === "paid") {
-      try {
-        await verifyRazorpayPayment(
-          existingPayment.razorpayPaymentId,
-          existingPayment.paymentLinkId,
-          existingPayment.referenceId
-        );
+    // Check existing paid payment.
+    if (
+      existingPayment?.status === "paid" &&
+      existingPayment.razorpayPaymentId
+    ) {
+      await confirmRegistrationPayment(
+        existingPayment,
+        existingPayment.razorpayPaymentId
+      );
 
-        return res.status(200).json({
-          success: true,
-          alreadyPaid: true,
-          message: "Registration payment already verified",
-        });
-      } catch (error) {
-        console.error(
-          "Existing payment verification failed:",
-          error.message
-        );
-
-        return res.status(409).json({
-          success: false,
-          message:
-            "Existing payment record could not be verified. Please contact support.",
-        });
-      }
+      return res.status(200).json({
+        success: true,
+        alreadyPaid: true,
+        message: "Registration payment already verified",
+      });
     }
 
-    // Reuse an existing active payment link.
+    // Reuse existing payment link when possible.
     if (existingPayment?.paymentLinkId) {
       try {
         const link = await razorpay.paymentLink.fetch(
@@ -221,7 +256,8 @@ exports.createRegistrationPaymentLink = async (req, res) => {
 
         if (
           link.status === "paid" &&
-          Number(link.amount_paid) === REGISTRATION_AMOUNT
+          Number(link.amount_paid) === REGISTRATION_AMOUNT &&
+          link.currency === CURRENCY
         ) {
           const paymentId =
             link.payments?.[0]?.payment_id ||
@@ -262,8 +298,12 @@ exports.createRegistrationPaymentLink = async (req, res) => {
       }
     }
 
-    const referenceId = `GIGSEV_REG_${rider._id}_${Date.now()}`;
+    // Generate unique reference ID.
+    // Exactly 28 characters, within Razorpay's 40-character limit.
+    const referenceId =
+      `REG_${crypto.randomBytes(12).toString("hex")}`;
 
+    // Create new payment record.
     const paymentRecord = await Payment.create({
       riderId,
       purpose: "registration",
@@ -273,52 +313,78 @@ exports.createRegistrationPaymentLink = async (req, res) => {
       status: "created",
     });
 
-    const link = await razorpay.paymentLink.create({
-      amount: REGISTRATION_AMOUNT,
-      currency: CURRENCY,
-      accept_partial: false,
-      reference_id: referenceId,
-      description: "GIGSEV Rider Registration Payment",
-      notes: {
-        riderId: String(rider._id),
-        referenceId,
-        purpose: "registration",
-      },
-      notify: {
-        sms: false,
-        email: false,
-      },
-      reminder_enable: false,
-    });
+    try {
+      const link = await razorpay.paymentLink.create({
+        amount: REGISTRATION_AMOUNT,
+        currency: CURRENCY,
+        accept_partial: false,
 
-    paymentRecord.paymentLinkId = link.id;
-    paymentRecord.paymentUrl = link.short_url;
+        reference_id: referenceId,
 
-    await paymentRecord.save();
+        description: "GIGSEV Rider Security Deposit",
 
-    return res.status(201).json({
-      success: true,
-      paymentLink: link.short_url,
-      payment: {
+        notes: {
+          riderId: String(rider._id),
+          referenceId,
+          purpose: "registration",
+        },
+
+        notify: {
+          sms: false,
+          email: false,
+        },
+
+        reminder_enable: false,
+      });
+
+      paymentRecord.paymentLinkId = link.id;
+      paymentRecord.paymentUrl = link.short_url;
+
+      await paymentRecord.save();
+
+      return res.status(201).json({
+        success: true,
         paymentLink: link.short_url,
-      },
-      message: "Registration payment link created",
-    });
+
+        payment: {
+          paymentLink: link.short_url,
+        },
+
+        message: "Security deposit payment link created",
+      });
+    } catch (error) {
+      paymentRecord.status = "failed";
+      await paymentRecord.save();
+
+      throw error;
+    }
   } catch (error) {
     console.error("Create Registration Payment Error:", error);
 
     return res.status(500).json({
       success: false,
       message: "Unable to create registration payment link",
-      error: error.message,
     });
   }
 };
 
-// CHECK REGISTRATION PAYMENT STATUS
+// ==========================================
+// 5. CHECK REGISTRATION PAYMENT STATUS
+// ==========================================
+
 exports.getRegistrationPaymentStatus = async (req, res) => {
   try {
     const riderId = req.user.riderId;
+
+    const rider = await Rider.findById(riderId);
+
+    if (!rider) {
+      return res.status(404).json({
+        success: false,
+        paid: false,
+        message: "Rider not found",
+      });
+    }
 
     const paymentRecord = await Payment.findOne({
       riderId,
@@ -330,41 +396,30 @@ exports.getRegistrationPaymentStatus = async (req, res) => {
         success: true,
         paid: false,
         status: "pending",
+        amount: REGISTRATION_AMOUNT_RUPEES,
         message: "No registration payment found",
       });
     }
 
-    // Always verify paid records against Razorpay.
+    // Verify stored paid record with Razorpay.
     if (
       paymentRecord.status === "paid" &&
       paymentRecord.razorpayPaymentId
     ) {
-      try {
-        await verifyRazorpayPayment(
-          paymentRecord.razorpayPaymentId,
-          paymentRecord.paymentLinkId,
-          paymentRecord.referenceId
-        );
+      await verifyRazorpayPayment(
+        paymentRecord.razorpayPaymentId,
+        paymentRecord.paymentLinkId,
+        paymentRecord.referenceId
+      );
 
-        return res.status(200).json({
-          success: true,
-          paid: true,
-          status: "paid",
-          message: "Payment verified successfully",
-        });
-      } catch (error) {
-        console.error(
-          "Stored payment verification failed:",
-          error.message
-        );
-
-        return res.status(409).json({
-          success: false,
-          paid: false,
-          status: "verification_failed",
-          message: "Payment verification failed. Contact support.",
-        });
-      }
+      return res.status(200).json({
+        success: true,
+        paid: true,
+        status: "paid",
+        amount: REGISTRATION_AMOUNT_RUPEES,
+        onboardingStep: rider.onboardingStep,
+        message: "Security deposit verified successfully",
+      });
     }
 
     if (!paymentRecord.paymentLinkId) {
@@ -372,6 +427,7 @@ exports.getRegistrationPaymentStatus = async (req, res) => {
         success: true,
         paid: false,
         status: paymentRecord.status,
+        amount: REGISTRATION_AMOUNT_RUPEES,
       });
     }
 
@@ -383,7 +439,8 @@ exports.getRegistrationPaymentStatus = async (req, res) => {
 
     if (
       link.status === "paid" &&
-      Number(link.amount_paid) === REGISTRATION_AMOUNT
+      Number(link.amount_paid) === REGISTRATION_AMOUNT &&
+      link.currency === CURRENCY
     ) {
       const paymentId =
         link.payments?.[0]?.payment_id ||
@@ -399,7 +456,9 @@ exports.getRegistrationPaymentStatus = async (req, res) => {
           success: true,
           paid: true,
           status: "paid",
-          message: "Payment verified successfully",
+          amount: REGISTRATION_AMOUNT_RUPEES,
+          onboardingStep: "kyc_upload",
+          message: "Security deposit verified successfully",
         });
       }
     }
@@ -409,6 +468,7 @@ exports.getRegistrationPaymentStatus = async (req, res) => {
       paid: false,
       status: paymentRecord.status,
       razorpayStatus: link.status,
+      amount: REGISTRATION_AMOUNT_RUPEES,
       message: "Payment is not yet verified",
     });
   } catch (error) {
@@ -422,7 +482,10 @@ exports.getRegistrationPaymentStatus = async (req, res) => {
   }
 };
 
-// RAZORPAY WEBHOOK
+// ==========================================
+// 6. RAZORPAY WEBHOOK
+// ==========================================
+
 exports.handleRazorpayWebhook = async (req, res) => {
   try {
     const webhookSecret =
@@ -442,7 +505,8 @@ exports.handleRazorpayWebhook = async (req, res) => {
       });
     }
 
-    const signature = req.headers["x-razorpay-signature"];
+    const signature =
+      req.headers["x-razorpay-signature"];
 
     if (!signature) {
       return res.status(400).json({
@@ -469,7 +533,9 @@ exports.handleRazorpayWebhook = async (req, res) => {
       });
     }
 
-    const event = JSON.parse(req.body.toString("utf8"));
+    const event = JSON.parse(
+      req.body.toString("utf8")
+    );
 
     if (event.event !== "payment_link.paid") {
       return res.status(200).json({
@@ -478,7 +544,8 @@ exports.handleRazorpayWebhook = async (req, res) => {
       });
     }
 
-    const eventId = req.headers["x-razorpay-event-id"];
+    const eventId =
+      req.headers["x-razorpay-event-id"];
 
     const linkEntity =
       event.payload?.payment_link?.entity;
@@ -537,7 +604,11 @@ exports.handleRazorpayWebhook = async (req, res) => {
     if (eventId) {
       await Payment.updateOne(
         { _id: paymentRecord._id },
-        { $addToSet: { webhookEventIds: eventId } }
+        {
+          $addToSet: {
+            webhookEventIds: eventId,
+          },
+        }
       );
     }
 

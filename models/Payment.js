@@ -3,6 +3,10 @@ const mongoose = require("mongoose");
 
 const paymentSchema = new mongoose.Schema(
   {
+    // ==========================================
+    // 1. RIDER DETAILS
+    // ==========================================
+
     riderId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Rider",
@@ -10,14 +14,25 @@ const paymentSchema = new mongoose.Schema(
       index: true,
     },
 
+    // ==========================================
+    // 2. PAYMENT PURPOSE
+    // ==========================================
+
     purpose: {
       type: String,
-      enum: ["registration", "wallet"],
+      enum: ["registration", "daily", "wallet"],
       required: true,
       default: "registration",
+      index: true,
     },
 
-    // Amount in paise: ₹2,500 = 250000
+    // ==========================================
+    // 3. PAYMENT AMOUNT
+    // Amount stored in paise.
+    // ₹2,500 = 250000
+    // ₹220 = 22000
+    // ==========================================
+
     amount: {
       type: Number,
       required: true,
@@ -30,6 +45,10 @@ const paymentSchema = new mongoose.Schema(
       default: "INR",
       required: true,
     },
+
+    // ==========================================
+    // 4. UNIQUE PAYMENT REFERENCE
+    // ==========================================
 
     referenceId: {
       type: String,
@@ -58,6 +77,10 @@ const paymentSchema = new mongoose.Schema(
       index: true,
     },
 
+    // ==========================================
+    // 5. PAYMENT STATUS
+    // ==========================================
+
     status: {
       type: String,
       enum: [
@@ -72,14 +95,49 @@ const paymentSchema = new mongoose.Schema(
       index: true,
     },
 
+    paymentMethod: {
+      type: String,
+      enum: ["upi", "qr", "card", "netbanking", "other", ""],
+      default: "",
+    },
+
     paidAt: {
       type: Date,
       default: null,
     },
 
+    // ==========================================
+    // 6. DAILY PAYMENT VALIDITY
+    // Used only for ₹220 daily payments.
+    // ==========================================
+
+    validFrom: {
+      type: Date,
+      default: null,
+    },
+
+    expiresAt: {
+      type: Date,
+      default: null,
+    },
+
+    // ==========================================
+    // 7. WEBHOOK TRACKING
+    // ==========================================
+
     webhookEventIds: {
       type: [String],
       default: [],
+    },
+
+    // ==========================================
+    // 8. ADDITIONAL INFORMATION
+    // ==========================================
+
+    description: {
+      type: String,
+      default: "",
+      trim: true,
     },
   },
   {
@@ -87,11 +145,23 @@ const paymentSchema = new mongoose.Schema(
   }
 );
 
-// Useful for finding a rider's latest payment by purpose.
+// ==========================================
+// 9. INDEXES
+// ==========================================
+
+// Find latest payment for a rider and purpose.
 paymentSchema.index({
   riderId: 1,
   purpose: 1,
   createdAt: -1,
+});
+
+// Find active/expired daily payment records.
+paymentSchema.index({
+  riderId: 1,
+  purpose: 1,
+  status: 1,
+  expiresAt: 1,
 });
 
 const Payment = mongoose.model("Payment", paymentSchema);

@@ -3,8 +3,10 @@ const Rider = require("../models/Rider");
 const firebaseAuth = require("../config/firebaseAdmin");
 const jwt = require("jsonwebtoken");
 
-// Normalize Indian mobile number.
-// Accepts: 9876543210, 919876543210, +919876543210
+// ==========================================
+// 1. NORMALIZE INDIAN MOBILE NUMBER
+// ==========================================
+
 const normalizeMobile = (mobile) => {
   let value = String(mobile || "").replace(/[\s()-]/g, "");
 
@@ -17,7 +19,10 @@ const normalizeMobile = (mobile) => {
   return value;
 };
 
-// Generate application login token
+// ==========================================
+// 2. GENERATE JWT TOKEN
+// ==========================================
+
 const generateToken = (rider) => {
   if (!process.env.JWT_SECRET) {
     throw new Error("JWT_SECRET is not configured");
@@ -35,25 +40,79 @@ const generateToken = (rider) => {
   );
 };
 
-// Safe rider data for API responses
+// ==========================================
+// 3. SAFE RIDER DATA
+// ==========================================
+
 const getSafeRiderData = (rider) => ({
   id: rider._id,
+
   fullName: rider.fullName,
   mobile: rider.mobile,
   email: rider.email || "",
+
+  mobileVerified: rider.mobileVerified,
+  otpVerifiedAt: rider.otpVerifiedAt,
+  passwordCreatedAt: rider.passwordCreatedAt,
+
+  // Hub details
   hubId: rider.hubId || null,
   hubName: rider.hubName || "",
+
+  // Onboarding
+  onboardingStep: rider.onboardingStep,
   registrationStatus: rider.registrationStatus,
-  registrationPaymentStatus: rider.registrationPayment?.status || "pending",
+
+  // Security deposit
+  registrationPayment: {
+    amount: rider.registrationPayment?.amount || 2500,
+    status: rider.registrationPayment?.status || "pending",
+    paidAt: rider.registrationPayment?.paidAt || null,
+  },
+
+  registrationPaymentStatus:
+    rider.registrationPayment?.status || "pending",
+
+  // KYC
+  kyc: {
+    status: rider.kyc?.status || "not_submitted",
+    remarks: rider.kyc?.remarks || "",
+    submittedAt: rider.kyc?.submittedAt || null,
+    reviewedAt: rider.kyc?.reviewedAt || null,
+  },
+
   kycStatus: rider.kyc?.status || "not_submitted",
   kycRemarks: rider.kyc?.remarks || "",
-  scooterImagesStatus: rider.scooterImagesStatus || "not_submitted",
+
+  // Scooter images
+  scooterImagesStatus:
+    rider.scooterImagesStatus || "not_submitted",
+
+  scooterImagesCount: rider.scooterImages?.length || 0,
+
+  scooterImagesRemarks:
+    rider.scooterImagesRemarks || "",
+
+  // Wallet
   walletBalance: rider.walletBalance || 0,
+
+  // Daily payment
+  dailyPayment: {
+    amount: rider.dailyPayment?.amount || 220,
+    status: rider.dailyPayment?.status || "pending",
+    paidAt: rider.dailyPayment?.paidAt || null,
+    expiresAt: rider.dailyPayment?.expiresAt || null,
+  },
+
   accountStatus: rider.accountStatus,
 });
 
-// REGISTER RIDER
-// This API must be called after successful Firebase OTP verification.
+// ==========================================
+// 4. REGISTER RIDER
+// Firebase OTP must be verified first.
+// Then rider creates password.
+// ==========================================
+
 exports.registerRider = async (req, res) => {
   try {
     const { fullName, mobile, email, password } = req.body;
@@ -67,8 +126,12 @@ exports.registerRider = async (req, res) => {
 
     const cleanedName = String(fullName).trim();
     const normalizedMobile = normalizeMobile(mobile);
-    const cleanedEmail = email ? String(email).trim().toLowerCase() : "";
 
+    const cleanedEmail = email
+      ? String(email).trim().toLowerCase()
+      : "";
+
+    // Validate name
     if (cleanedName.length < 2) {
       return res.status(400).json({
         success: false,
@@ -76,6 +139,7 @@ exports.registerRider = async (req, res) => {
       });
     }
 
+    // Validate mobile
     if (!/^\+91[6-9]\d{9}$/.test(normalizedMobile)) {
       return res.status(400).json({
         success: false,
@@ -83,6 +147,7 @@ exports.registerRider = async (req, res) => {
       });
     }
 
+    // Validate password
     if (String(password).length < 8) {
       return res.status(400).json({
         success: false,
@@ -90,6 +155,7 @@ exports.registerRider = async (req, res) => {
       });
     }
 
+    // Validate optional email
     if (
       cleanedEmail &&
       !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanedEmail)
@@ -100,8 +166,9 @@ exports.registerRider = async (req, res) => {
       });
     }
 
-    // Firebase ID token from the successfully verified OTP session.
+    // Get Firebase ID token
     const authorization = req.headers.authorization || "";
+
     const firebaseToken = authorization.startsWith("Bearer ")
       ? authorization.split(" ")[1]
       : null;
@@ -113,7 +180,7 @@ exports.registerRider = async (req, res) => {
       });
     }
 
-    // Verify Firebase token on backend.
+    // Verify Firebase OTP session on backend
     const decodedFirebaseToken =
       await firebaseAuth.verifyIdToken(firebaseToken);
 
@@ -128,7 +195,7 @@ exports.registerRider = async (req, res) => {
       });
     }
 
-    // Check existing account.
+    // Check existing rider
     const existingRider = await Rider.findOne({
       $or: [
         { mobile: normalizedMobile },
@@ -143,15 +210,42 @@ exports.registerRider = async (req, res) => {
       });
     }
 
-    // Create rider account.
-    // Registration remains pending until the onboarding workflow is completed.
+    // Create rider after successful OTP verification
     const rider = await Rider.create({
       fullName: cleanedName,
       mobile: normalizedMobile,
       email: cleanedEmail,
+
       firebaseUid: decodedFirebaseToken.uid,
+
       password: String(password),
+
+      mobileVerified: true,
+      otpVerifiedAt: new Date(),
+
+      onboardingStep: "security_deposit",
+
       registrationStatus: "pending",
+
+      registrationPayment: {
+        amount: 2500,
+        status: "pending",
+      },
+
+      kyc: {
+        status: "not_submitted",
+      },
+
+      scooterImages: [],
+      scooterImagesStatus: "not_submitted",
+
+      walletBalance: 0,
+
+      dailyPayment: {
+        amount: 220,
+        status: "pending",
+      },
+
       accountStatus: "active",
     });
 
@@ -160,7 +254,9 @@ exports.registerRider = async (req, res) => {
     return res.status(201).json({
       success: true,
       message: "Rider account created successfully",
+
       token,
+
       rider: getSafeRiderData(rider),
     });
   } catch (error) {
@@ -190,8 +286,12 @@ exports.registerRider = async (req, res) => {
   }
 };
 
-// RIDER LOGIN
-// Login uses mobile number + password. Firebase OTP is not required here.
+// ==========================================
+// 5. RIDER LOGIN
+// Mobile Number + Password
+// Firebase OTP is not required for login.
+// ==========================================
+
 exports.loginRider = async (req, res) => {
   try {
     const { mobile, password } = req.body;
@@ -230,6 +330,13 @@ exports.loginRider = async (req, res) => {
       });
     }
 
+    if (!rider.mobileVerified) {
+      return res.status(403).json({
+        success: false,
+        message: "Please verify your mobile number first.",
+      });
+    }
+
     const isPasswordCorrect = await rider.comparePassword(
       String(password)
     );
@@ -246,7 +353,9 @@ exports.loginRider = async (req, res) => {
     return res.status(200).json({
       success: true,
       message: "Login successful",
+
       token,
+
       rider: getSafeRiderData(rider),
     });
   } catch (error) {
@@ -259,7 +368,10 @@ exports.loginRider = async (req, res) => {
   }
 };
 
-// GET LOGGED-IN RIDER PROFILE
+// ==========================================
+// 6. GET LOGGED-IN RIDER PROFILE
+// ==========================================
+
 exports.getMyProfile = async (req, res) => {
   try {
     const rider = await Rider.findById(req.user.riderId);
@@ -273,6 +385,8 @@ exports.getMyProfile = async (req, res) => {
 
     return res.status(200).json({
       success: true,
+      message: "Rider profile fetched successfully",
+
       rider: getSafeRiderData(rider),
     });
   } catch (error) {
