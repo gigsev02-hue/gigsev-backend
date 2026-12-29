@@ -1,23 +1,30 @@
+
 const dotenv = require("dotenv");
 const path = require("path");
-const driveRoutes = require("./routes/driveRoutes");
-const kycRoutes = require("./routes/kycRoutes");
 
-const envResult = dotenv.config({
-  path: path.join(__dirname, ".env"),
-});
+// Load local .env if available.
+// On Render, environment variables come from the dashboard.
+const envPath = path.join(__dirname, ".env");
+const envResult = dotenv.config({ path: envPath });
 
-if (envResult.error) {
-  console.error("ENV FILE ERROR:", envResult.error.message);
+if (envResult.error && envResult.error.code !== "ENOENT") {
+  console.error("Environment configuration error:", envResult.error.message);
   process.exit(1);
+}
+
+if (envResult.error?.code === "ENOENT") {
+  console.log(".env file not found. Using environment variables.");
 }
 
 const express = require("express");
 const cors = require("cors");
+
 const connectDB = require("./config/db");
 
 const authRoutes = require("./routes/authRoutes");
 const paymentRoutes = require("./routes/paymentRoutes");
+const driveRoutes = require("./routes/driveRoutes");
+const kycRoutes = require("./routes/kycRoutes");
 
 const {
   handleRazorpayWebhook,
@@ -27,7 +34,7 @@ const app = express();
 
 app.use(cors());
 
-// IMPORTANT: Webhook route must be before express.json().
+// Razorpay webhook must be before express.json()
 app.post(
   "/api/payments/webhook",
   express.raw({
@@ -55,10 +62,8 @@ app.get("/api/health", (req, res) => {
   });
 });
 
-// Authentication routes
+// API routes
 app.use("/api/auth", authRoutes);
-
-// Payment routes
 app.use("/api/payments", paymentRoutes);
 app.use("/api/drive", driveRoutes);
 app.use("/api/kyc", kycRoutes);
