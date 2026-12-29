@@ -1,0 +1,15 @@
+# Environment files
+.env
+.env.*
+
+# Google credentials
+serviceAccountKey.json.json
+serviceAccountKey*.json
+*service-account*.json
+google-services.json
+
+# Dependencies
+node_modules/
+
+# Logs
+npm-debug.log*
